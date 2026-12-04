@@ -78,11 +78,23 @@ std::string JavaPackVFS::ensurePacksDirectory(const std::string& preferredBaseDi
     std::unique_lock lock(mMutex);
     std::vector<std::string> candidates;
     if (!preferredBaseDir.empty()) {
-        candidates.push_back(preferredBaseDir + "/java resource packs");
+        candidates.push_back(preferredBaseDir + "/java_resource_packs");
     }
-    candidates.push_back("/storage/emulated/0/games/com.mojang/java resource packs");
-    candidates.push_back("/sdcard/games/com.mojang/java resource packs");
+    // Exact LeviLauncher com.mojang directory
+    const std::string leviComMojang = "/storage/emulated/0/Android/media/org.levimc.launcher/minecraft/_shared/internal/games/com.mojang";
+    candidates.push_back(leviComMojang + "/java_resource_packs");
+    candidates.push_back(leviComMojang + "/java resource pack");
+    candidates.push_back("/storage/emulated/0/games/com.mojang/java_resource_packs");
+    candidates.push_back("/sdcard/games/com.mojang/java_resource_packs");
 
+    // Prefer an existing non-empty folder first, otherwise create java_resource_packs in LeviLauncher com.mojang
+    for (const auto& dir : candidates) {
+        std::error_code ec;
+        if (fs::exists(dir, ec) && fs::is_directory(dir, ec)) {
+            mPacksDir = dir;
+            return mPacksDir;
+        }
+    }
     for (const auto& dir : candidates) {
         std::error_code ec;
         fs::create_directories(dir, ec);
