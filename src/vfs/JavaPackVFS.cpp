@@ -51,7 +51,7 @@ std::vector<std::string> listZipEntries(const std::string& zipPath) {
     uint16_t totalEntries = readU16(&tail[eocdOffset + 10]);
     uint32_t cdSize = readU32(&tail[eocdOffset + 12]);
     uint32_t cdOffset = readU32(&tail[eocdOffset + 16]);
-    if (cdOffset + cdSize > fileSize) return names;
+    if (cdSize > 32 * 1024 * 1024 || cdOffset + cdSize > fileSize) return names;
 
     std::vector<uint8_t> cd(cdSize);
     ifs.seekg(cdOffset);
@@ -271,7 +271,7 @@ std::optional<std::vector<uint8_t>> JavaPackVFS::extractFromZip(const std::strin
         uint16_t totalEntries = readU16(&tail[eocdOffset + 10]);
         uint32_t cdSize = readU32(&tail[eocdOffset + 12]);
         uint32_t cdOffset = readU32(&tail[eocdOffset + 16]);
-        if (cdOffset + cdSize > fileSize) return;
+        if (cdSize > 32 * 1024 * 1024 || cdOffset + cdSize > fileSize) return;
 
         std::vector<uint8_t> cd(cdSize);
         ifs.seekg(cdOffset);
@@ -291,7 +291,7 @@ std::optional<std::vector<uint8_t>> JavaPackVFS::extractFromZip(const std::strin
             std::string entryName(reinterpret_cast<const char*>(&cd[pos + 46]), nameLen);
             pos += 46 + nameLen + extraLen + commentLen;
             if (entryName != internalPath) continue;
-            if (uncompSize > 64 * 1024 * 1024 || localHeaderOffset + 30 > fileSize) return;
+            if (compSize > 64 * 1024 * 1024 || uncompSize > 64 * 1024 * 1024 || localHeaderOffset + 30 > fileSize) return;
 
             uint8_t lfh[30]{};
             ifs.seekg(localHeaderOffset);
