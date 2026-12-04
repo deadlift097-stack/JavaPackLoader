@@ -1,0 +1,35 @@
+name: Build JavaPackLoader
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28c
+
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Configure & Build
+        run: |
+          xmake f -y -p android -a arm64-v8a -m release --ndk=${{ steps.setup-ndk.outputs.ndk-path }} --ndk_sdkver=28 --ndk_stdcxx=c++_shared
+          xmake -y
+
+      - name: Upload .levipack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JavaPackLoader-arm64-v8a
+          path: build/android/arm64-v8a/release/JavaPackLoader.levipack
