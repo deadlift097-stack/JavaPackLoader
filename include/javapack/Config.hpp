@@ -11,7 +11,7 @@ struct PackEntry {
     std::string displayName;
     std::string description;
     int packFormat = 0;
-    bool enabled = false;
+    bool enabled = true;
     int priority = 0;
 };
 
@@ -46,6 +46,7 @@ struct LayerToggles {
 
 struct ModConfig {
     bool modEnabled = true;
+    bool autoEnableNewPacks = true;
     bool safeFallbackOnError = true;
     bool autoHotReloadOnChange = true;
     bool showInGameHudButton = true;
