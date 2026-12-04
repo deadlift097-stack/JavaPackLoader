@@ -1,0 +1,9 @@
+build/
+.xmake/
+*.levipack
+*.so
+*.o
+*.a
+.DS_Store
+.vscode/
+.idea/

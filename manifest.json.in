@@ -1,0 +1,15 @@
+{
+  "name": "JavaPackLoader",
+  "id": "javapackloader",
+  "version": "${MOD_VERSION}",
+  "author": "JavaPackLoader",
+  "description": "Load Java Edition resource pack .zip files directly on Minecraft Bedrock (LeviLauncher) using a 10-layer Render Atlas translation pipeline.",
+  "type": "preload-native",
+  "entry": "libJavaPackLoader.so",
+  "minecraft_versions": [
+    "1.26.*"
+  ],
+  "abi": [
+    "arm64-v8a"
+  ]
+}
