@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <link.h>
 #include <thread>
 
 #define LOG_TAG "JavaPackLoader"
@@ -18,16 +19,51 @@ namespace javapack::loader {
 
 namespace {
 
-// Bedrock ResourceLocation layout (std::string mPath at offset +0x08 in standard MSVC/Clang ARM64 layout,
-// or inline/first member). We validate string invariants safely before reading.
-struct BedrockResourceLocation {
-    int32_t mFileSystem = 0;
-    int32_t mPad = 0;
-    std::string mPath;
-};
+// Safe libc++ std::string reader that validates every pointer via mincore() before dereferencing.
+// Avoids ABI crashes if Bedrock's ResourceLocation layout differs between 1.26.x builds.
+bool tryReadLibcxxString(uintptr_t strAddr, std::string& out) noexcept {
+    if (!CrashGuard::isReadableRange(strAddr, 24)) return false;
+    const auto* raw = reinterpret_cast<const uint8_t*>(strAddr);
+    const uint8_t tag = raw[0];
+    if ((tag & 1u) == 0) {
+        // Short string optimization (SSO): length = tag >> 1 (max 22)
+        const size_t len = tag >> 1;
+        if (len == 0 || len > 22) return false;
+        out.assign(reinterpret_cast<const char*>(raw + 1), len);
+        return true;
+    } else {
+        // Long string: { size_t cap, size_t size, const char* data }
+        size_t len = 0;
+        uintptr_t dataPtr = 0;
+        std::memcpy(&len, raw + sizeof(size_t), sizeof(size_t));
+        std::memcpy(&dataPtr, raw + 2 * sizeof(size_t), sizeof(uintptr_t));
+        if (len == 0 || len > 512 || !CrashGuard::isReadableRange(dataPtr, len)) return false;
+        out.assign(reinterpret_cast<const char*>(dataPtr), len);
+        return true;
+    }
+}
+
+bool tryExtractResourcePath(const void* resourceLocationPtr, std::string& outPath) noexcept {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(resourceLocationPtr);
+    if (!CrashGuard::isReadableRange(base, 64)) return false;
+
+    // Probe standard Core::Path / ResourceLocation string offsets (+0x08 and +0x00)
+    for (uintptr_t off : {uintptr_t{0x08}, uintptr_t{0x00}, uintptr_t{0x10}}) {
+        std::string candidate;
+        if (tryReadLibcxxString(base + off, candidate)) {
+            if (candidate.find("textures/") != std::string::npos ||
+                candidate.find("font/") != std::string::npos ||
+                candidate.find(".png") != std::string::npos) {
+                outPath = std::move(candidate);
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 using HotReloadFn = void (*)(void*);
-using LoadTextureAsyncFn = void* (*)(void*, const BedrockResourceLocation&, int, uint64_t, uint64_t);
+using LoadTextureAsyncFn = void* (*)(void*, const void*, int, uint64_t, uint64_t);
 using UiSceneRenderFn = void (*)(void*, void*, const void*);
 
 HotReloadFn gOrigHotReload = nullptr;
@@ -42,41 +78,44 @@ void detourHotReload(void* minecraftGame) {
     }
 }
 
-void* detourLoadTextureAsync(void* textureGroup, const BedrockResourceLocation& loc, int loadMode, uint64_t loadType, uint64_t opt) {
+void* detourLoadTextureAsync(void* textureGroup, const void* resourceLocation, int loadMode, uint64_t loadType, uint64_t opt) {
     if (!gOrigLoadTextureAsync) return nullptr;
-
-    std::string translatedPath;
-    bool replaced = false;
 
     CrashGuard::runSafe("detourLoadTextureAsync", [&]() {
         const auto& cfg = PackLoader::instance().config();
-        if (!cfg.modEnabled) return;
+        if (!cfg.modEnabled || !resourceLocation) return;
 
-        // Safe bounds check before reading loc.mPath
-        if (!CrashGuard::isReadableRange(reinterpret_cast<uintptr_t>(&loc), sizeof(BedrockResourceLocation))) {
-            return;
-        }
-        const size_t len = loc.mPath.size();
-        if (len == 0 || len > 512) return;
+        std::string reqPath;
+        if (!tryExtractResourcePath(resourceLocation, reqPath)) return;
 
-        std::string reqPath = loc.mPath;
-        if (PackLoader::instance().tryTranslateTexturePath(reqPath, translatedPath)) {
-            replaced = true;
-        }
+        std::string stagedPath;
+        PackLoader::instance().tryTranslateTexturePath(reqPath, stagedPath);
     });
 
-    if (replaced && !translatedPath.empty()) {
-        BedrockResourceLocation overrideLoc = loc;
-        overrideLoc.mPath = translatedPath;
-        return gOrigLoadTextureAsync(textureGroup, overrideLoc, loadMode, loadType, opt);
-    }
-    return gOrigLoadTextureAsync(textureGroup, loc, loadMode, loadType, opt);
+    // Always forward the untouched original ResourceLocation pointer so Bedrock never sees a corrupted ABI struct
+    return gOrigLoadTextureAsync(textureGroup, resourceLocation, loadMode, loadType, opt);
 }
 
 void detourUiSceneRender(void* uiScene, void* screenCtx, const void* frameObj) {
     if (gOrigUiSceneRender) {
         gOrigUiSceneRender(uiScene, screenCtx, frameObj);
     }
+}
+
+bool waitForMinecraftModule(int maxWaitSeconds) {
+    for (int i = 0; i < maxWaitSeconds * 5; ++i) {
+        bool found = false;
+        dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) -> int {
+            if (info && info->dlpi_name && std::strstr(info->dlpi_name, "libminecraftpe.so") != nullptr) {
+                *static_cast<bool*>(data) = true;
+                return 1;
+            }
+            return 0;
+        }, &found);
+        if (found) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    return false;
 }
 
 } // namespace
@@ -109,11 +148,16 @@ void PackLoader::start() {
         mConfig.saveToFile(configPath);
         mVfs.setActivePacks(mConfig.packs);
 
-        mSymbols = atlas::RenderAtlasResolver::resolveFromRuntime();
+        // Wait until libminecraftpe.so is mapped before resolving signatures or installing hooks
+        if (waitForMinecraftModule(30)) {
+            mSymbols = atlas::RenderAtlasResolver::resolveFromRuntime();
+            installHooks();
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Timed out waiting for libminecraftpe.so; running in safe standby.");
+        }
+
         mMenu.initialize(&mConfig, &mVfs, &mPipeline, [this]() { triggerHotReload(); });
         mMenu.registerLeviModMenu();
-
-        installHooks();
         startFolderWatcher();
 
         __android_log_print(
@@ -128,7 +172,7 @@ void PackLoader::start() {
 }
 
 void PackLoader::installHooks() {
-    if (mHooksInstalled.exchange(true)) return;
+    if (mHooksInstalled.load()) return;
 
     bool anyHooked = false;
     if (mSymbols.hotReloadTextureAtlases) {
@@ -183,7 +227,6 @@ bool PackLoader::tryTranslateTexturePath(const std::string& bedrockPath, std::st
         return false;
     }
 
-    // Stage translated bytes in memory-backed cache path for Bedrock's texture loader
     std::lock_guard<std::mutex> lock(mStageMutex);
     const size_t h = std::hash<std::string>{}(req.resolvedJavaPath);
     fs::path staged = fs::path(mRuntimeStageDir) / (std::to_string(h) + ".png");
