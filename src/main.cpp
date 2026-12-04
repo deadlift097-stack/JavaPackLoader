@@ -8,17 +8,8 @@
 #include <android/log.h>
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
-
-#if __has_include(<pl/Mod.hpp>)
-#include <pl/Mod.hpp>
-#include <pl/memory/Hook.hpp>
-#define HAS_PRELOADER_SDK 1
-#else
-#define HAS_PRELOADER_SDK 0
-#endif
 
 #define LOG_TAG "JavaPackLoader"
 
@@ -82,15 +73,8 @@ void initializeRuntime() {
 
 } // namespace javapack
 
-#if HAS_PRELOADER_SDK
-PL_REGISTER_MOD("JavaPackLoader", "1.0.0", "JavaPackLoader", {
-    javapack::initializeRuntime();
-    return true;
-});
-#else
 __attribute__((constructor)) static void onLibraryLoad() {
     std::thread([]() {
         javapack::initializeRuntime();
     }).detach();
 }
-#endif
