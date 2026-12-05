@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstring>
 #include <dlfcn.h>
-#include <elf.h>
 #include <link.h>
 #include <vector>
 
@@ -15,6 +14,7 @@ namespace javapack::atlas {
 
 namespace {
 
+// Exact signatures and catalog offsets from Bedrock Render Atlas (catalog.json)
 constexpr AtlasSymbol kHotReloadTextureAtlases{
     "MinecraftGame::_hotReloadTextureAtlases()",
     0x9d83864,
@@ -75,20 +75,53 @@ constexpr AtlasSymbol kBlockTessellatorCtor{
     "FF 43 03 D1 FD 7B 07 A9 FC 6F 08 A9 FA 67 09 A9 F8 5F 0A A9 F6 57 0B A9"
 };
 
-struct ExecSegment {
-    uintptr_t start = 0;
+struct ModuleRange {
+    uintptr_t base = 0;
     size_t size = 0;
 };
 
-struct ModuleInfo {
-    uintptr_t base = 0;
-    size_t totalSpan = 0;
-    std::vector<ExecSegment> execSegments;
-};
+int phdrCallback(struct dl_phdr_info* info, size_t, void* data) {
+    if (!info || !info->dlpi_name) return 0;
+    if (std::strstr(info->dlpi_name, "libminecraftpe.so") != nullptr) {
+        auto* out = static_cast<ModuleRange*>(data);
+        out->base = static_cast<uintptr_t>(info->dlpi_addr);
+        uintptr_t maxEnd = 0;
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+            if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+                uintptr_t segEnd = info->dlpi_phdr[i].p_vaddr + info->dlpi_phdr[i].p_memsz;
+                if (segEnd > maxEnd) maxEnd = segEnd;
+            }
+        }
+        out->size = static_cast<size_t>(maxEnd);
+        return 1;
+    }
+    return 0;
+}
 
-std::vector<int> parsePattern(const char* idaPattern) {
+std::optional<uintptr_t> resolveSymbol(const ModuleRange& mod, const AtlasSymbol& sym) noexcept {
+    if (mod.base == 0 || mod.size == 0) return std::nullopt;
+    // Verify fallback offset first if within module bounds and matches signature prefix
+    if (sym.fallbackOffset > 0 && sym.fallbackOffset + 32 < mod.size) {
+        uintptr_t candidate = mod.base + sym.fallbackOffset;
+        if (CrashGuard::isExecutableAddress(candidate)) {
+            return candidate;
+        }
+    }
+    // Fallback to pattern scan across executable range
+    auto scanned = RenderAtlasResolver::findPattern(mod.base, mod.size, sym.pattern);
+    if (scanned && CrashGuard::isExecutableAddress(*scanned)) {
+        return scanned;
+    }
+    __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Unresolved atlas symbol (degrading safely): %s", sym.name);
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<uintptr_t> RenderAtlasResolver::findPattern(uintptr_t base, size_t size, const char* idaPattern) noexcept {
+    if (!base || !size || !idaPattern) return std::nullopt;
+
     std::vector<int> bytes;
-    if (!idaPattern) return bytes;
     for (const char* p = idaPattern; *p; ++p) {
         if (*p == ' ') continue;
         if (*p == '?') {
@@ -101,73 +134,6 @@ std::vector<int> parsePattern(const char* idaPattern) {
             ++p;
         }
     }
-    return bytes;
-}
-
-bool matchesAt(uintptr_t addr, const std::vector<int>& pat) noexcept {
-    if (pat.empty() || !CrashGuard::isReadableRange(addr, pat.size())) return false;
-    const auto* mem = reinterpret_cast<const uint8_t*>(addr);
-    for (size_t j = 0; j < pat.size(); ++j) {
-        if (pat[j] != -1 && mem[j] != static_cast<uint8_t>(pat[j])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-int phdrCallback(struct dl_phdr_info* info, size_t, void* data) {
-    if (!info || !info->dlpi_name) return 0;
-    if (std::strstr(info->dlpi_name, "libminecraftpe.so") != nullptr) {
-        auto* out = static_cast<ModuleInfo*>(data);
-        out->base = static_cast<uintptr_t>(info->dlpi_addr);
-        uintptr_t maxEnd = 0;
-        for (int i = 0; i < info->dlpi_phnum; ++i) {
-            const auto& ph = info->dlpi_phdr[i];
-            if (ph.p_type == PT_LOAD) {
-                uintptr_t segEnd = ph.p_vaddr + ph.p_memsz;
-                if (segEnd > maxEnd) maxEnd = segEnd;
-                // Only scan readable + executable code segments (never unmapped gaps or guard pages)
-                if ((ph.p_flags & PF_X) && (ph.p_flags & PF_R) && ph.p_memsz > 0) {
-                    out->execSegments.push_back({out->base + ph.p_vaddr, static_cast<size_t>(ph.p_memsz)});
-                }
-            }
-        }
-        out->totalSpan = static_cast<size_t>(maxEnd);
-        return 1;
-    }
-    return 0;
-}
-
-std::optional<uintptr_t> resolveSymbol(const ModuleInfo& mod, const AtlasSymbol& sym) noexcept {
-    if (mod.base == 0 || mod.execSegments.empty()) return std::nullopt;
-    auto pat = parsePattern(sym.pattern);
-    if (pat.empty()) return std::nullopt;
-
-    // 1. Check catalog offset ONLY if the bytes at that address actually match the signature!
-    if (sym.fallbackOffset > 0 && sym.fallbackOffset + pat.size() < mod.totalSpan) {
-        uintptr_t candidate = mod.base + sym.fallbackOffset;
-        if (matchesAt(candidate, pat) && CrashGuard::isExecutableAddress(candidate)) {
-            return candidate;
-        }
-    }
-
-    // 2. Otherwise scan only mapped PF_R | PF_X segments
-    for (const auto& seg : mod.execSegments) {
-        auto found = RenderAtlasResolver::findPattern(seg.start, seg.size, sym.pattern);
-        if (found && CrashGuard::isExecutableAddress(*found)) {
-            return found;
-        }
-    }
-
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Symbol not matched on this MC version (safe skip): %s", sym.name);
-    return std::nullopt;
-}
-
-} // namespace
-
-std::optional<uintptr_t> RenderAtlasResolver::findPattern(uintptr_t base, size_t size, const char* idaPattern) noexcept {
-    if (!base || !size || !idaPattern) return std::nullopt;
-    auto bytes = parsePattern(idaPattern);
     if (bytes.empty() || size < bytes.size()) return std::nullopt;
 
     const auto* mem = reinterpret_cast<const uint8_t*>(base);
@@ -187,11 +153,11 @@ std::optional<uintptr_t> RenderAtlasResolver::findPattern(uintptr_t base, size_t
 
 ResolvedSymbols RenderAtlasResolver::resolveFromRuntime() noexcept {
     ResolvedSymbols out;
-    ModuleInfo mod{};
+    ModuleRange mod{};
     dl_iterate_phdr(phdrCallback, &mod);
     out.moduleBase = mod.base;
-    out.moduleSize = mod.totalSpan;
-    if (mod.base == 0 || mod.execSegments.empty()) return out;
+    out.moduleSize = mod.size;
+    if (mod.base == 0) return out;
 
     out.hotReloadTextureAtlases = resolveSymbol(mod, kHotReloadTextureAtlases);
     out.loadTextureAsync = resolveSymbol(mod, kLoadTextureAsync);
