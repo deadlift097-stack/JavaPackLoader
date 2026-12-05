@@ -17,13 +17,11 @@ FetchContent_MakeAvailable(nlohmann_json)
 
 add_library(JavaPackLoader SHARED
     src/main.cpp
-    src/core/Arm64Hook.cpp
     src/core/Config.cpp
     src/core/CrashGuard.cpp
     src/atlas/RenderAtlasResolver.cpp
     src/vfs/JavaPackVFS.cpp
     src/layers/TranslationPipeline.cpp
-    src/loader/PackLoader.cpp
     src/ui/InGameMenu.cpp
 )
 
