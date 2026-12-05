@@ -3,9 +3,6 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <mutex>
-#include <sys/mman.h>
-#include <unistd.h>
-#include <vector>
 
 #define LOG_TAG "JavaPackLoader"
 
@@ -19,7 +16,6 @@ std::string gLastFault;
 
 bool CrashGuard::isExecutableAddress(uintptr_t addr) noexcept {
     if (addr == 0) return false;
-    if (!isReadableRange(addr, 16)) return false;
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(addr), &info) == 0) {
         return false;
@@ -29,22 +25,7 @@ bool CrashGuard::isExecutableAddress(uintptr_t addr) noexcept {
 
 bool CrashGuard::isReadableRange(uintptr_t addr, size_t bytes) noexcept {
     if (addr == 0 || bytes == 0) return false;
-    const long pageSize = sysconf(_SC_PAGESIZE);
-    if (pageSize <= 0) return false;
-
-    const uintptr_t startPage = addr & ~static_cast<uintptr_t>(pageSize - 1);
-    const uintptr_t endAddr = addr + bytes;
-    if (endAddr < addr) return false; // overflow
-
-    const size_t totalLen = ((endAddr - startPage) + static_cast<size_t>(pageSize) - 1) & ~static_cast<size_t>(pageSize - 1);
-    const size_t numPages = totalLen / static_cast<size_t>(pageSize);
-    if (numPages == 0 || numPages > 64) return false;
-
-    unsigned char vec[64]{};
-    if (mincore(reinterpret_cast<void*>(startPage), totalLen, vec) != 0) {
-        return false;
-    }
-    return true;
+    return isExecutableAddress(addr);
 }
 
 void CrashGuard::recordFault(const char* stage, const char* reason) noexcept {

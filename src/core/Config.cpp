@@ -14,7 +14,6 @@ bool ModConfig::loadFromFile(const std::string& path) {
         if (j.is_discarded() || !j.is_object()) return;
 
         modEnabled = j.value("modEnabled", modEnabled);
-        autoEnableNewPacks = j.value("autoEnableNewPacks", autoEnableNewPacks);
         safeFallbackOnError = j.value("safeFallbackOnError", safeFallbackOnError);
         autoHotReloadOnChange = j.value("autoHotReloadOnChange", autoHotReloadOnChange);
         showInGameHudButton = j.value("showInGameHudButton", showInGameHudButton);
@@ -44,7 +43,7 @@ bool ModConfig::loadFromFile(const std::string& path) {
                 e.displayName = p.value("displayName", e.fileName);
                 e.description = p.value("description", "");
                 e.packFormat = p.value("packFormat", 0);
-                e.enabled = p.value("enabled", true);
+                e.enabled = p.value("enabled", false);
                 e.priority = p.value("priority", 0);
                 if (!e.fileName.empty()) packs.push_back(std::move(e));
             }
@@ -56,7 +55,6 @@ bool ModConfig::saveToFile(const std::string& path) const {
     return CrashGuard::runSafe("Config::saveToFile", [&]() {
         nlohmann::json j;
         j["modEnabled"] = modEnabled;
-        j["autoEnableNewPacks"] = autoEnableNewPacks;
         j["safeFallbackOnError"] = safeFallbackOnError;
         j["autoHotReloadOnChange"] = autoHotReloadOnChange;
         j["showInGameHudButton"] = showInGameHudButton;
