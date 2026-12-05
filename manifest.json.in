@@ -7,7 +7,8 @@
   "type": "preload-native",
   "entry": "libJavaPackLoader.so",
   "minecraft_versions": [
-    "1.26.*"
+    "1.26.*",
+    "1.*"
   ],
   "abi": [
     "arm64-v8a"
