@@ -1,9 +1,8 @@
 #pragma once
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
-#include <exception>
+#include <functional>
 #include <string>
 
 namespace javapack {
